@@ -1,0 +1,206 @@
+name: render
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'test_frame = 1 frame per shot (cek tampilan), full = render penuh'
+        type: choice
+        options: [test_frame, full]
+        default: test_frame
+      resolution:
+        description: 'Tinggi video (720 = 720x1280, 1080 = 1080x1920)'
+        type: choice
+        options: ['720', '1080']
+        default: '720'
+      fps:
+        type: choice
+        options: ['30', '60']
+        default: '30'
+      engine:
+        description: 'eevee (cepat) atau cycles (lambat, cadangan jika EEVEE gagal)'
+        type: choice
+        options: [eevee, cycles]
+        default: eevee
+      samples:
+        description: 'Sampel render (eevee 16-64, cycles 16-48)'
+        type: string
+        default: '24'
+
+env:
+  BLENDER_VERSION: '4.2.3'
+  BLENDER_MINOR: '4.2'
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ekstrak zip (jika repo hanya berisi file zip)
+        run: |
+          if [ ! -f tools/retime.py ]; then
+            Z=$(ls ./*.zip | head -n 1)
+            unzip -q -o "$Z" -d _z
+            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
+          fi
+      - name: Pasang ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Sesuaikan timeline ke voice over
+        run: python3 tools/retime.py --root . --out build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build/
+          if-no-files-found: error
+
+  blender:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: blender-dist
+          key: blender-${{ env.BLENDER_VERSION }}-linux
+      - name: Unduh Blender (sekali saja, dengan retry dan mirror)
+        run: |
+          set -u
+          F="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          mkdir -p blender-dist
+          [ -x blender-dist/blender ] && { echo "Blender sudah ada di cache"; exit 0; }
+          for attempt in 1 2 3 4 5; do
+            for base in "https://download.blender.org/release/Blender${BLENDER_MINOR}" \
+                        "https://mirror.clarkson.edu/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_MINOR}"; do
+              echo "coba $base (percobaan $attempt)"
+              if curl -fL --connect-timeout 15 --max-time 300 --retry 2 -A "Mozilla/5.0" -o "/tmp/$F" "$base/$F" && tar -tJf "/tmp/$F" > /dev/null 2>&1; then
+                tar -xJf "/tmp/$F" -C blender-dist --strip-components=1
+                rm -f "/tmp/$F"
+                exit 0
+              fi
+              rm -f "/tmp/$F"
+            done
+            sleep $((attempt * 15 + RANDOM % 20))
+          done
+          echo "Gagal mengunduh Blender dari semua sumber"
+          exit 1
+
+  render:
+    needs: [prep, blender]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ekstrak zip (jika repo hanya berisi file zip)
+        run: |
+          if [ ! -f tools/retime.py ]; then
+            Z=$(ls ./*.zip | head -n 1)
+            unzip -q -o "$Z" -d _z
+            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build
+      - uses: actions/cache/restore@v4
+        id: bcache
+        with:
+          path: blender-dist
+          key: blender-${{ env.BLENDER_VERSION }}-linux
+      - name: Pasang dependensi
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ffmpeg libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 \
+            libxi6 libxkbcommon0 libxxf86vm1 libxfixes3 libxrender1 libsm6 libglu1-mesa
+      - name: Pastikan Blender ada (cadangan jika cache hilang)
+        run: |
+          set -u
+          F="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          mkdir -p blender-dist
+          [ -x blender-dist/blender ] && { echo "Blender sudah ada di cache"; exit 0; }
+          for attempt in 1 2 3 4 5; do
+            for base in "https://download.blender.org/release/Blender${BLENDER_MINOR}" \
+                        "https://mirror.clarkson.edu/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_MINOR}"; do
+              echo "coba $base (percobaan $attempt)"
+              if curl -fL --connect-timeout 15 --max-time 300 --retry 2 -A "Mozilla/5.0" -o "/tmp/$F" "$base/$F" && tar -tJf "/tmp/$F" > /dev/null 2>&1; then
+                tar -xJf "/tmp/$F" -C blender-dist --strip-components=1
+                rm -f "/tmp/$F"
+                exit 0
+              fi
+              rm -f "/tmp/$F"
+            done
+            sleep $((attempt * 15 + RANDOM % 20))
+          done
+          echo "Gagal mengunduh Blender dari semua sumber"
+          exit 1
+          
+      - name: Cek versi Blender
+        run: ./blender-dist/blender --version | head -n 1
+      - name: Render shard ${{ matrix.shard }}
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GALLIUM_DRIVER: llvmpipe
+          MESA_GL_VERSION_OVERRIDE: '4.5'
+          MESA_GLSL_VERSION_OVERRIDE: '450'
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" ./blender-dist/blender -b --factory-startup \
+            --gpu-backend opengl -noaudio -P tools/render_shard.py -- \
+            --root "$PWD" --shots build/shots.json --shard ${{ matrix.shard }} --of 20 \
+            --res ${{ inputs.resolution }} --fps ${{ inputs.fps }} \
+            --engine ${{ inputs.engine }} --samples ${{ inputs.samples }} \
+            ${{ inputs.mode == 'test_frame' && '--test' || '' }}
+      - name: Unggah klip
+        if: ${{ inputs.mode == 'full' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: clips-${{ matrix.shard }}
+          path: out/clips/*.mp4
+          if-no-files-found: error
+          retention-days: 3
+      - name: Unggah frame tes
+        if: ${{ inputs.mode == 'test_frame' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-${{ matrix.shard }}
+          path: out/test/*.png
+          if-no-files-found: error
+          retention-days: 3
+
+  assemble:
+    needs: render
+    if: ${{ inputs.mode == 'full' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ekstrak zip (jika repo hanya berisi file zip)
+        run: |
+          if [ ! -f tools/retime.py ]; then
+            Z=$(ls ./*.zip | head -n 1)
+            unzip -q -o "$Z" -d _z
+            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: clips-*
+          merge-multiple: true
+          path: out/clips
+      - name: Pasang ffmpeg dan font
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - name: Gabung klip, caption, suara
+        run: python3 tools/assemble.py --root . --fps ${{ inputs.fps }} --out out/final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: out/final.mp4
+          if-no-files-found: error
+          retention-days: 14
+          
